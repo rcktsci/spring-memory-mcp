@@ -1,0 +1,23 @@
+# Build stage: GraalVM (JDK + native-image) and the Maven wrapper
+FROM ghcr.io/graalvm/native-image-community:25 AS build
+
+WORKDIR /workspace
+
+COPY .mvn/ .mvn/
+COPY mvnw pom.xml ./
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q dependency:go-offline
+
+COPY src/ src/
+
+# AOT processing starts the application context, so it needs a config.yml at build time
+RUN printf 'memory:\n  salt-ro: "aot-read-salt"\n  salt-rw: "aot-write-salt"\n  agents: []\n' > config.yml
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -Pnative -DskipTests package
+
+# Runtime stage: no JDK, no Maven, no shell - just the native executable on glibc
+FROM gcr.io/distroless/base-debian12:latest
+
+WORKDIR /application
+COPY --from=build /workspace/target/spring-memory-mcp /application/spring-memory-mcp
+
+EXPOSE 8080
+ENTRYPOINT ["/application/spring-memory-mcp"]
